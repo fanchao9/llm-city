@@ -80,4 +80,5 @@ export type CallRecord = {
   decision: AgentDecision;
   outcome: string;
   durationMs: number;
+  recalled: string[];
 };

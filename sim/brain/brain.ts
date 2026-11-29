@@ -7,8 +7,11 @@ import type { AgentDecision, CallRecord } from "../protocol";
 import { chatJson, toFormat } from "../llm/client";
 import type { LlmClient } from "../llm/client";
 import { timeAtTick } from "../world/clock";
+import { MemoryStore } from "../world/memory";
+import { retrieve } from "../world/retrieval";
 import type { World } from "../world/world";
 import { buildPrompt } from "./prompt";
+import { remember } from "./remember";
 
 export const MAX_SAY_LENGTH = 200;
 
@@ -52,6 +55,7 @@ export class Brain {
   private pending = 0;
   private disposed = false;
   private nextCallId = 1;
+  private readonly memories = new Map<string, MemoryStore>();
 
   constructor(
     private readonly world: World,
@@ -77,6 +81,16 @@ export class Brain {
     this.disposed = true;
   }
 
+  // One memory stream per thinking agent, created on first use.
+  memoryOf(agentId: string): MemoryStore {
+    let store = this.memories.get(agentId);
+    if (!store) {
+      store = new MemoryStore();
+      this.memories.set(agentId, store);
+    }
+    return store;
+  }
+
   private async think(agentId: string): Promise<void> {
     const agent = this.world.agent(agentId);
     agent.thinking = true;
@@ -84,7 +98,14 @@ export class Brain {
     try {
       const started = performance.now();
       const time = timeAtTick(this.world.tick);
-      const prompt = buildPrompt(this.world, agentId);
+      const store = this.memoryOf(agentId);
+
+      // Recall: embed the current situation and pull the most relevant past memories into the prompt.
+      const situation = buildPrompt(this.world, agentId);
+      const recalled = await this.recall(store, situation.user);
+      if (this.disposed) return;
+
+      const prompt = buildPrompt(this.world, agentId, recalled);
       const schema = decisionSchema(prompt.targets);
 
       const result = await chatJson(this.client, schema, {
@@ -106,6 +127,7 @@ export class Brain {
         console.warn(`[brain] ${agent.spec.name}: no valid decision (${reason}). Carrying on with the routine.`);
       }
 
+      const outcome = this.describeOutcome(decision, source, result.attempts.at(-1)?.error ?? null);
       this.onCall({
         id: this.nextCallId++,
         agentId,
@@ -119,15 +141,43 @@ export class Brain {
         attempts: result.attempts,
         source,
         decision,
-        outcome: this.describeOutcome(decision, source, result.attempts.at(-1)?.error ?? null),
+        outcome,
         durationMs: Math.round(performance.now() - started),
+        recalled,
       });
+
+      // Record what just happened as a new memory for next time.
+      await remember(this.client, store, this.world.tick, this.observationText(agent.spec.name, time.text, decision));
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
       this.pending--;
       agent.thinking = false;
       if (!this.disposed) this.onChange();
+    }
+  }
+
+  // Embed the situation and return the texts of the top memories. On any failure, recall nothing rather than
+  // block the decision; the agent then acts as it did before it had memory.
+  private async recall(store: MemoryStore, situation: string): Promise<string[]> {
+    if (store.size === 0) return [];
+    try {
+      const [query] = await this.client.embed([situation]);
+      return retrieve(store.all(), this.world.tick, query ?? null).map((scored) => scored.memory.text);
+    } catch (e) {
+      console.warn(`[brain] could not recall memories: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
+  }
+
+  private observationText(name: string, time: string, decision: AgentDecision): string {
+    switch (decision.action) {
+      case "move_to":
+        return `At ${time}, ${name} decided to head to ${this.world.map.location(decision.target).name}.`;
+      case "speak":
+        return `At ${time}, ${name} said: "${decision.say}"`;
+      default:
+        return `At ${time}, ${name} carried on with the routine.`;
     }
   }
 

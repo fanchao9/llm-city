@@ -154,13 +154,20 @@ describe("SerialQueue", () => {
 });
 
 describe("brain", () => {
-  it("only asks about thinking agents, when they arrive at a scheduled place", () => {
-    const { world, brain, client } = setup([decision({})]);
+  it("marks the agent as thinking at a decision point, and only that agent", () => {
+    const { world, brain } = setup([decision({})]);
     runToDecisionPoint(world, brain);
-    assert.equal(client.requests.length, 1);
     assert.equal(world.agent("maren").thinking, true);
     assert.equal(world.agent("dorrik").thinking, false);
     assert.equal(world.agent("maren").walking, false, "she has arrived");
+  });
+
+  it("asks the model once for the agent that arrived", async () => {
+    const { world, brain, records } = setup([decision({})]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].agentId, "maren");
   });
 
   it("never asks when nobody is allowed to think", () => {
@@ -170,14 +177,14 @@ describe("brain", () => {
   });
 
   it("asks again at the next scheduled arrival, not for every step", async () => {
-    const { world, brain, client } = setup([decision({})]);
+    const { world, brain, records } = setup([decision({})]);
     for (let i = 0; i < 24 * 60; i++) {
       world.step();
       brain.afterStep();
       await settle(brain);
     }
-    // Maren has 6 scheduled moves after the start.
-    assert.equal(client.requests.length, 6);
+    // Maren has 6 scheduled moves after the start, so 6 decisions.
+    assert.equal(records.length, 6);
   });
 
   it("move_to sends the agent elsewhere until the schedule changes", async () => {
@@ -241,5 +248,31 @@ describe("brain", () => {
 
   it("rejects unknown thinking agents", () => {
     assert.throws(() => new World({ thinkingIds: ["nobody"] }), /Unknown thinking agent/);
+  });
+
+  it("records a memory of each decision", async () => {
+    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" })]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    const memories = brain.memoryOf("maren").all();
+    assert.equal(memories.length, 1);
+    assert.match(memories[0].text, /Maren said: "Fresh bread!"/);
+  });
+
+  it("recalls past memories into the next decision's prompt", async () => {
+    const { world, brain, records } = setup([decision({ action: "speak", say: "Good morning!" })]);
+    // First decision records a memory; the second should recall it.
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    for (let i = 0; i < 24 * 60 && !brain.busy; i++) {
+      world.step();
+      brain.afterStep();
+    }
+    await settle(brain);
+
+    assert.equal(records.length, 2, "two decision points");
+    assert.ok(records[1].recalled.length > 0, "second decision recalled something");
+    assert.match(records[1].user, /What you remember:/);
+    assert.match(records[1].user, /Good morning!/);
   });
 });

@@ -10,7 +10,8 @@ export type Prompt = {
   targets: string[];
 };
 
-export function buildPrompt(world: World, agentId: string): Prompt {
+// `memories` are recalled observations, most relevant first, injected so the agent can act on its past.
+export function buildPrompt(world: World, agentId: string, memories: string[] = []): Prompt {
   const agent = world.agent(agentId);
   const persona = PERSONAS[agentId];
   if (!persona) throw new Error(`No persona for "${agentId}" in sim/world/personas.ts`);
@@ -36,6 +37,7 @@ export function buildPrompt(world: World, agentId: string): Prompt {
   ].join("\n");
 
   const user = [
+    memories.length > 0 ? `What you remember:\n${memories.map((m) => `- ${m}`).join("\n")}\n` : "",
     `It is ${time} on day ${day}. You are at ${here.name}.`,
     nearby.length > 0 ? `Here with you: ${nearby.map((a) => a.spec.name).join(", ")}.` : "Nobody else is here.",
     next
@@ -52,7 +54,9 @@ export function buildPrompt(world: World, agentId: string): Prompt {
     "- speak: say something out loud. Set say to what you say.",
     "",
     "What do you do next?",
-  ].join("\n");
+  ]
+    .filter((line, i) => line !== "" || i > 0)
+    .join("\n");
 
   return { system, user, targets: places.map((p) => p.id) };
 }
