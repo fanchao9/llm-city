@@ -52,6 +52,11 @@ export default function CallInspector({ calls }: { calls: CallRecord[] }) {
                 {call.source === "fallback" && (
                   <span className="rounded bg-red-900 px-1.5 py-0.5 text-xs text-red-100">fallback</span>
                 )}
+                {call.recalled.length > 0 && (
+                  <span className="rounded bg-sky-900 px-1.5 py-0.5 text-xs text-sky-100">
+                    {call.recalled.length} recalled
+                  </span>
+                )}
                 {call.attempts.length > 1 && (
                   <span className="rounded bg-amber-900 px-1.5 py-0.5 text-xs text-amber-100">
                     {call.attempts.length} attempts
@@ -65,6 +70,11 @@ export default function CallInspector({ calls }: { calls: CallRecord[] }) {
                   <span className="text-zinc-500">Result: </span>
                   {call.outcome}
                 </p>
+                {call.recalled.length > 0 && (
+                  <Block title="Memories recalled (most relevant first)">
+                    {call.recalled.map((m) => `- ${m}`).join("\n")}
+                  </Block>
+                )}
                 <Block title="System prompt">{call.system}</Block>
                 <Block title="User prompt">{call.user}</Block>
                 {call.attempts.map((attempt, i) => (
