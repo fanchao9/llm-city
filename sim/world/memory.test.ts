@@ -1,5 +1,8 @@
 // Run with: npm run test:sim
 import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { MINUTES_PER_DAY, START_MINUTE } from "./clock";
 import { MemoryStore } from "./memory";
@@ -57,6 +60,84 @@ describe("MemoryStore", () => {
     const memory = store.add({ tick: 0, text: "rated", importance: 7, embedding: [0.1, 0.2] });
     assert.equal(memory.importance, 7);
     assert.deepEqual(memory.embedding, [0.1, 0.2]);
+  });
+
+  describe("saving to a file", () => {
+    function withTempFile(run: (file: string) => void) {
+      const dir = mkdtempSync(join(tmpdir(), "llm-city-"));
+      try {
+        run(join(dir, "nested", "maren.jsonl"));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("loads back what it saved, including importance and embedding", () => {
+      withTempFile((file) => {
+        const first = new MemoryStore(file); // also creates the missing folder
+        first.add({ tick: 10, text: "opened the bakery", importance: 6, embedding: [0.1, 0.2] });
+        first.add({ tick: 20, text: "sold the last loaf" });
+
+        const second = new MemoryStore(file);
+        assert.deepEqual(
+          second.all().map((m) => [m.id, m.text, m.importance, m.embedding]),
+          [
+            [1, "opened the bakery", 6, [0.1, 0.2]],
+            [2, "sold the last loaf", null, null],
+          ],
+        );
+      });
+    });
+
+    it("puts new memories after the loaded ones, even though the world clock restarted", () => {
+      withTempFile((file) => {
+        const first = new MemoryStore(file);
+        first.add({ tick: 500, text: "yesterday" });
+
+        const second = new MemoryStore(file);
+        const today = second.add({ tick: 0, text: "today" });
+        assert.ok(today.tick > 500, `expected a tick after 500, got ${today.tick}`);
+        assert.equal(today.id, 2);
+        assert.equal(today.time, "05:00", "time still shows the world clock");
+        assert.equal(second.timelineTick(0), today.tick);
+
+        const third = new MemoryStore(file);
+        assert.deepEqual(
+          third.all().map((m) => m.text),
+          ["yesterday", "today"],
+        );
+        assert.ok(third.timelineTick(0) > today.tick);
+      });
+    });
+
+    it("skips lines it cannot read and keeps the rest", () => {
+      withTempFile((file) => {
+        new MemoryStore(file).add({ tick: 1, text: "good" });
+        appendFileSync(file, "this is not json\n");
+        appendFileSync(file, JSON.stringify({ tick: "oops", text: 5 }) + "\n");
+
+        const store = new MemoryStore(file);
+        assert.deepEqual(
+          store.all().map((m) => m.text),
+          ["good"],
+        );
+      });
+    });
+
+    it("stops writing after close()", () => {
+      withTempFile((file) => {
+        const store = new MemoryStore(file);
+        store.add({ tick: 1, text: "saved" });
+        store.close();
+        store.add({ tick: 2, text: "not saved" });
+
+        assert.equal(store.size, 2, "still kept in memory");
+        assert.deepEqual(
+          new MemoryStore(file).all().map((m) => m.text),
+          ["saved"],
+        );
+      });
+    });
   });
 
   it("returns a copy from all(), so callers cannot mutate the stream", () => {
