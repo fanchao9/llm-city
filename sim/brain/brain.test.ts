@@ -1,11 +1,14 @@
 // Uses a fake LLM, so Ollama isn't needed.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { ChatRequest, ChatResult, LlmClient } from "../llm/client";
 import { chatJson, SerialQueue } from "../llm/client";
 import type { CallRecord } from "../protocol";
 import { World } from "../world/world";
-import { Brain, decisionSchema, FALLBACK_DECISION, normalize } from "./brain";
+import { Brain, decisionSchema, FALLBACK_DECISION, normalize, ROUTINE_IMPORTANCE } from "./brain";
 import { buildPrompt } from "./prompt";
 
 // Replies with each answer in turn, then repeats the last one.
@@ -20,8 +23,10 @@ class FakeClient implements LlmClient {
     if (answer instanceof Error) throw answer;
     return { content: answer, durationMs: 5, promptTokens: 10, completionTokens: 5 };
   }
-  async embed(): Promise<number[][]> {
-    return [];
+  embedInputs: string[] = [];
+  async embed(texts: string[]): Promise<number[][]> {
+    this.embedInputs.push(...texts);
+    return texts.map(() => [1, 0]);
   }
 }
 
@@ -41,13 +46,15 @@ async function settle(brain: Brain) {
   assert.equal(brain.busy, false, "brain never finished");
 }
 
-function setup(answers: (string | Error)[], thinkingIds = ["maren"]) {
+function setup(answers: (string | Error)[], thinkingIds = ["maren"], memoryDir: string | null = null) {
   const world = new World({ thinkingIds });
   const records: CallRecord[] = [];
   const client = new FakeClient(answers);
-  const brain = new Brain(world, client, (r) => records.push(r), () => {});
+  const brain = new Brain(world, client, (r) => records.push(r), () => {}, memoryDir);
   return { world, brain, client, records };
 }
+
+const rating = (n: number) => JSON.stringify({ importance: n });
 
 describe("prompt", () => {
   it("states facts from the world and offers only valid places", () => {
@@ -60,6 +67,15 @@ describe("prompt", () => {
     assert.ok(!prompt.targets.includes("bakery"), "current place is not an option");
     assert.ok(prompt.targets.includes("home_maren"));
     assert.ok(!prompt.targets.includes("home_dorrik"), "other people's homes are not an option");
+  });
+
+  it("keeps recalled memories and the action menu out of the situation text", () => {
+    const world = new World({ thinkingIds: ["maren"] });
+    const prompt = buildPrompt(world, "maren", ["An old memory"]);
+    assert.match(prompt.user, /What you remember:\n- An old memory/);
+    assert.match(prompt.user, /Choose one action/);
+    assert.match(prompt.situation, /It is 05:00 on day 1/);
+    assert.doesNotMatch(prompt.situation, /old memory|Choose one action|Places you can go/);
   });
 
   it("lists who is standing here", () => {
@@ -251,12 +267,82 @@ describe("brain", () => {
   });
 
   it("records a memory of each decision", async () => {
-    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" })]);
+    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" }), rating(6)]);
     runToDecisionPoint(world, brain);
     await settle(brain);
+    await brain.flushMemories();
     const memories = brain.memoryOf("maren").all();
     assert.equal(memories.length, 1);
     assert.match(memories[0].text, /Maren said: "Fresh bread!"/);
+    assert.equal(memories[0].importance, 6);
+  });
+
+  it("does not hold the clock while a memory is being rated", async () => {
+    const { world, brain, client } = setup([decision({ action: "speak", say: "Hi" }), rating(5)]);
+    const rate = client.chat.bind(client);
+    // The first call is the decision, the second is the rating. Make the rating slow.
+    client.chat = async (request) => {
+      if (client.requests.length > 0) await new Promise((r) => setTimeout(r, 30));
+      return rate(request);
+    };
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    assert.equal(brain.busy, false, "decision is done");
+    assert.equal(brain.memoryOf("maren").size, 0, "memory is still being rated");
+    await brain.flushMemories();
+    assert.equal(brain.memoryOf("maren").size, 1);
+  });
+
+  it("rates a routine decision without asking the model", async () => {
+    const { world, brain, client } = setup([decision({})]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    await brain.flushMemories();
+    assert.equal(client.requests.length, 1, "only the decision itself");
+    assert.equal(brain.memoryOf("maren").all()[0].importance, ROUTINE_IMPORTANCE);
+  });
+
+  it("does not remember a fallback", async () => {
+    const { world, brain } = setup(["garbage"]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    await brain.flushMemories();
+    assert.equal(brain.memoryOf("maren").size, 0);
+  });
+
+  it("looks up memories with the situation only, not the action menu", async () => {
+    const { world, brain, client } = setup([decision({ action: "speak", say: "Hi" }), rating(5)]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    await brain.flushMemories();
+    for (let i = 0; i < 24 * 60 && !brain.busy; i++) {
+      world.step();
+      brain.afterStep();
+    }
+    await settle(brain);
+    const queries = client.embedInputs.filter((text) => text.startsWith("It is "));
+    assert.equal(queries.length, 1);
+    assert.match(queries[0], /You are at/);
+    assert.doesNotMatch(queries[0], /Choose one action/);
+  });
+
+  it("keeps memories across a restart", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "llm-city-"));
+    try {
+      const first = setup([decision({ action: "speak", say: "Good morning!" }), rating(4)], ["maren"], dir);
+      runToDecisionPoint(first.world, first.brain);
+      await settle(first.brain);
+      await first.brain.flushMemories();
+
+      // A new world and brain, as after restarting the sim.
+      const second = setup([decision({})], ["maren"], dir);
+      assert.equal(second.brain.memoryOf("maren").size, 1);
+      runToDecisionPoint(second.world, second.brain);
+      await settle(second.brain);
+      assert.match(second.records[0].user, /Good morning!/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("recalls past memories into the next decision's prompt", async () => {

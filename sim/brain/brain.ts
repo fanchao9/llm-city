@@ -1,6 +1,7 @@
 // Asks the LLM what a thinking agent should do at a decision point, checks the answer, and applies it.
 // The server pauses the clock while `busy` is true, so the world doesn't move on while we wait.
 // If the model can't give a valid answer in two tries, the agent just follows its schedule.
+import { join } from "node:path";
 import { z } from "zod";
 import { DECISION_ACTIONS } from "../protocol";
 import type { AgentDecision, CallRecord } from "../protocol";
@@ -14,6 +15,8 @@ import { buildPrompt } from "./prompt";
 import { remember } from "./remember";
 
 export const MAX_SAY_LENGTH = 200;
+
+export const ROUTINE_IMPORTANCE = 2;
 
 // Built per call, because where the agent can go depends on where it is now.
 export function decisionSchema(targets: string[]) {
@@ -56,6 +59,8 @@ export class Brain {
   private disposed = false;
   private nextCallId = 1;
   private readonly memories = new Map<string, MemoryStore>();
+  // The memory write from each agent's last decision, which runs in the background.
+  private readonly pendingMemory = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly world: World,
@@ -64,6 +69,8 @@ export class Brain {
     private readonly onCall: (record: CallRecord) => void,
     // Called when agent state changes outside a step (a decision was applied).
     private readonly onChange: () => void,
+    // Folder for saved memories (one file per agent). null keeps them in memory only.
+    private readonly memoryDir: string | null = null,
   ) {}
 
   // True while we're waiting on the model. Don't advance the clock.
@@ -79,16 +86,22 @@ export class Brain {
   // Drop answers still in flight, e.g. after a reset.
   dispose(): void {
     this.disposed = true;
+    for (const store of this.memories.values()) store.close();
   }
 
-  // One memory stream per thinking agent, created on first use.
+  // One memory stream per thinking agent, created on first use. Loads the saved file if there is one.
   memoryOf(agentId: string): MemoryStore {
     let store = this.memories.get(agentId);
     if (!store) {
-      store = new MemoryStore();
+      store = new MemoryStore(this.memoryDir ? join(this.memoryDir, `${agentId}.jsonl`) : null);
       this.memories.set(agentId, store);
     }
     return store;
+  }
+
+  // Resolves when the background memory writes are done. Mostly useful in tests.
+  async flushMemories(): Promise<void> {
+    await Promise.all(this.pendingMemory.values());
   }
 
   private async think(agentId: string): Promise<void> {
@@ -100,9 +113,11 @@ export class Brain {
       const time = timeAtTick(this.world.tick);
       const store = this.memoryOf(agentId);
 
+      // Let the last decision's memory finish first, so it can be recalled this time.
+      await this.pendingMemory.get(agentId);
+
       // Recall: embed the current situation and pull the most relevant past memories into the prompt.
-      const situation = buildPrompt(this.world, agentId);
-      const recalled = await this.recall(store, situation.user);
+      const recalled = await this.recall(store, buildPrompt(this.world, agentId).situation);
       if (this.disposed) return;
 
       const prompt = buildPrompt(this.world, agentId, recalled);
@@ -146,8 +161,8 @@ export class Brain {
         recalled,
       });
 
-      // Record what just happened as a new memory for next time.
-      await remember(this.client, store, this.world.tick, this.observationText(agent.spec.name, time.text, decision));
+      // A fallback isn't a real choice, so it isn't worth remembering.
+      if (source === "llm") this.rememberInBackground(agentId, store, decision, time.text);
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
@@ -157,13 +172,28 @@ export class Brain {
     }
   }
 
+  // Rating and embedding take a couple of model calls. They run after the decision is applied, so the
+  // clock doesn't wait for them.
+  private rememberInBackground(agentId: string, store: MemoryStore, decision: AgentDecision, time: string): void {
+    const name = this.world.agent(agentId).spec.name;
+    // Doing the routine is rarely interesting, so skip the model call that rates it.
+    const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
+    const task = remember(this.client, store, this.world.tick, this.observationText(name, time, decision), importance)
+      .catch((e) => console.warn(`[brain] could not remember: ${e instanceof Error ? e.message : String(e)}`))
+      .finally(() => {
+        if (this.pendingMemory.get(agentId) === task) this.pendingMemory.delete(agentId);
+      });
+    this.pendingMemory.set(agentId, task);
+  }
+
   // Embed the situation and return the texts of the top memories. On any failure, recall nothing rather than
   // block the decision; the agent then acts as it did before it had memory.
   private async recall(store: MemoryStore, situation: string): Promise<string[]> {
     if (store.size === 0) return [];
     try {
       const [query] = await this.client.embed([situation]);
-      return retrieve(store.all(), this.world.tick, query ?? null).map((scored) => scored.memory.text);
+      const now = store.timelineTick(this.world.tick);
+      return retrieve(store.all(), now, query ?? null).map((scored) => scored.memory.text);
     } catch (e) {
       console.warn(`[brain] could not recall memories: ${e instanceof Error ? e.message : String(e)}`);
       return [];
