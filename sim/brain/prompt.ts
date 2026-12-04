@@ -6,6 +6,9 @@ import type { World } from "../world/world";
 export type Prompt = {
   system: string;
   user: string;
+  // Just the facts about the moment (time, place, who's here), without the memories or the action menu.
+  // This is what gets embedded to look up relevant memories.
+  situation: string;
   // Place ids the agent can pick for move_to.
   targets: string[];
 };
@@ -36,13 +39,17 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
     "You decide what to do next. Stay in character and use only the facts you are given. Do not invent people, places or events. Reply with JSON only.",
   ].join("\n");
 
-  const user = [
-    memories.length > 0 ? `What you remember:\n${memories.map((m) => `- ${m}`).join("\n")}\n` : "",
+  const situation = [
     `It is ${time} on day ${day}. You are at ${here.name}.`,
     nearby.length > 0 ? `Here with you: ${nearby.map((a) => a.spec.name).join(", ")}.` : "Nobody else is here.",
     next
       ? `Your usual routine: at ${formatMinute(next.from)} you go to ${world.map.location(next.locationId).name}.`
       : "Your usual routine has nothing else planned for today.",
+  ];
+
+  const user = [
+    ...(memories.length > 0 ? [`What you remember:\n${memories.map((m) => `- ${m}`).join("\n")}`, ""] : []),
+    ...situation,
     "",
     `Places you can go: ${places.map((p) => `${p.id} (${p.name})`).join(", ")}.`,
     "",
@@ -54,9 +61,7 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
     "- speak: say something out loud. Set say to what you say.",
     "",
     "What do you do next?",
-  ]
-    .filter((line, i) => line !== "" || i > 0)
-    .join("\n");
+  ].join("\n");
 
-  return { system, user, targets: places.map((p) => p.id) };
+  return { system, user, situation: situation.join(" "), targets: places.map((p) => p.id) };
 }
