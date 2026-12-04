@@ -39,8 +39,15 @@ export async function rateImportance(client: Pick<LlmClient, "chat">, text: stri
 }
 
 // Rate and embed an observation, then append it to the store. Never throws.
-export async function remember(client: LlmClient, store: MemoryStore, tick: number, text: string): Promise<Memory> {
-  const importance = await rateImportance(client, text);
+// Pass `importance` to skip the rating call for things whose weight is already known.
+export async function remember(
+  client: LlmClient,
+  store: MemoryStore,
+  tick: number,
+  text: string,
+  importance?: number,
+): Promise<Memory> {
+  importance ??= await rateImportance(client, text);
 
   let embedding: number[] | null = null;
   try {
