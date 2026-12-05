@@ -39,6 +39,10 @@ function runToDecisionPoint(world: World, brain: Brain): void {
     brain.afterStep();
   }
   assert.ok(brain.busy, "expected a decision point within a day");
+  const maren = world.agent("maren");
+  const dorrik = world.agent("dorrik");
+  dorrik.x = maren.x;
+  dorrik.y = maren.y;
 }
 
 async function settle(brain: Brain) {
@@ -78,6 +82,20 @@ describe("prompt", () => {
     assert.doesNotMatch(prompt.situation, /old memory|Choose one action|Places you can go/);
   });
 
+  it("only offers speak when someone is here to hear it", () => {
+    const world = new World({ thinkingIds: ["maren"] });
+    const alone = buildPrompt(world, "maren");
+    assert.equal(alone.canSpeak, false);
+    assert.doesNotMatch(alone.user, /- speak:/);
+
+    const maren = world.agent("maren");
+    world.agent("dorrik").x = maren.x;
+    world.agent("dorrik").y = maren.y;
+    const together = buildPrompt(world, "maren");
+    assert.equal(together.canSpeak, true);
+    assert.match(together.user, /- speak:/);
+  });
+
   it("lists who is standing here", () => {
     const world = new World({ thinkingIds: ["maren"] });
     const dorrik = world.agent("dorrik");
@@ -104,6 +122,12 @@ describe("decision schema", () => {
   it("rejects move_to without a target and speak without words", () => {
     assert.equal(schema.safeParse(JSON.parse(decision({ action: "move_to" }))).success, false);
     assert.equal(schema.safeParse(JSON.parse(decision({ action: "speak", say: "  " }))).success, false);
+  });
+
+  it("rejects speak when nobody is there to hear it", () => {
+    const alone = decisionSchema(["park"], false);
+    assert.equal(alone.safeParse(JSON.parse(decision({ action: "speak", say: "Hello?" }))).success, false);
+    assert.ok(alone.safeParse(JSON.parse(decision({}))).success);
   });
 
   it("normalize drops fields that do not belong to the action", () => {

@@ -18,13 +18,17 @@ export const MAX_SAY_LENGTH = 200;
 
 export const ROUTINE_IMPORTANCE = 2;
 
-// Built per call, because where the agent can go depends on where it is now.
-export function decisionSchema(targets: string[]) {
+// Built per call, because where the agent can go and whether it can speak depend on where it is now.
+export function decisionSchema(targets: string[], canSpeak = true) {
+  const actions = DECISION_ACTIONS.filter((a) => canSpeak || a !== "speak") as [
+    AgentDecision["action"],
+    ...AgentDecision["action"][],
+  ];
   return z
     .object({
       // "thought" comes first so the model reasons before it picks an action.
       thought: z.string().describe("One short sentence of private reasoning."),
-      action: z.enum(DECISION_ACTIONS),
+      action: z.enum(actions),
       target: z.enum(["none", ...targets] as [string, ...string[]]).describe('Where to go. Use "none" unless action is move_to.'),
       say: z.string().max(MAX_SAY_LENGTH).describe("What you say out loud. Empty string unless action is speak."),
     })
@@ -121,7 +125,7 @@ export class Brain {
       if (this.disposed) return;
 
       const prompt = buildPrompt(this.world, agentId, recalled);
-      const schema = decisionSchema(prompt.targets);
+      const schema = decisionSchema(prompt.targets, prompt.canSpeak);
 
       const result = await chatJson(this.client, schema, {
         messages: [

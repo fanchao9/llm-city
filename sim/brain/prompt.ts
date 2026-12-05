@@ -11,6 +11,8 @@ export type Prompt = {
   situation: string;
   // Place ids the agent can pick for move_to.
   targets: string[];
+  // Speaking needs someone to hear it.
+  canSpeak: boolean;
 };
 
 // `memories` are recalled observations, most relevant first, injected so the agent can act on its past.
@@ -58,10 +60,16 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
     "Choose one action:",
     "- continue: stay here and carry on with your routine.",
     "- move_to: walk somewhere else instead. Set target to the place id. You return to your routine when it next changes.",
-    "- speak: say something out loud. Set say to what you say.",
+    ...(nearby.length > 0 ? ["- speak: say something out loud to the people here. Set say to what you say."] : []),
     "",
     "What do you do next?",
   ].join("\n");
 
-  return { system, user, situation: situation.join(" "), targets: places.map((p) => p.id) };
+  return {
+    system,
+    user,
+    situation: situation.join(" "),
+    targets: places.map((p) => p.id),
+    canSpeak: nearby.length > 0,
+  };
 }
