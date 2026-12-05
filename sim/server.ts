@@ -8,6 +8,7 @@
 // The server listens on 127.0.0.1 only, and only accepts browser requests from config.uiOrigins.
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
 import { z } from "zod";
 import { Brain } from "./brain/brain";
 import { config } from "./config";
@@ -45,6 +46,7 @@ function createWorld() {
       for (const res of clients) sendEvent(res, "call", record);
     },
     () => broadcast(),
+    join(config.dataDir, "memories"),
   );
   return { world: newWorld, brain: newBrain };
 }
