@@ -10,6 +10,7 @@ import type { LlmClient } from "../llm/client";
 import { timeAtTick } from "../world/clock";
 import { MemoryStore } from "../world/memory";
 import { retrieve } from "../world/retrieval";
+import type { Agent } from "../world/agents";
 import type { World } from "../world/world";
 import { buildPrompt } from "./prompt";
 import { remember } from "./remember";
@@ -166,7 +167,12 @@ export class Brain {
       });
 
       // A fallback isn't a real choice, so it isn't worth remembering.
-      if (source === "llm") this.rememberInBackground(agentId, store, decision, time.text);
+      if (source === "llm") {
+        // Doing the routine is rarely interesting, so skip the model call that rates it.
+        const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
+        this.rememberInBackground(agentId, this.observationText(agent.spec.name, time.text, decision), importance);
+        if (decision.action === "speak") this.tellListeners(agent, decision.say, time.text);
+      }
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
@@ -178,16 +184,27 @@ export class Brain {
 
   // Rating and embedding take a couple of model calls. They run after the decision is applied, so the
   // clock doesn't wait for them.
-  private rememberInBackground(agentId: string, store: MemoryStore, decision: AgentDecision, time: string): void {
-    const name = this.world.agent(agentId).spec.name;
-    // Doing the routine is rarely interesting, so skip the model call that rates it.
-    const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
-    const task = remember(this.client, store, this.world.tick, this.observationText(name, time, decision), importance)
+  // Writes for one agent run one after another, so none gets lost or overtaken.
+  private rememberInBackground(agentId: string, text: string, importance?: number): void {
+    const store = this.memoryOf(agentId);
+    const tick = this.world.tick;
+    const previous = this.pendingMemory.get(agentId) ?? Promise.resolve();
+    const task: Promise<unknown> = previous
+      .then(() => remember(this.client, store, tick, text, importance))
       .catch((e) => console.warn(`[brain] could not remember: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => {
         if (this.pendingMemory.get(agentId) === task) this.pendingMemory.delete(agentId);
       });
     this.pendingMemory.set(agentId, task);
+  }
+
+  // Thinking agents on the same tile hear what the speaker said, and remember it.
+  private tellListeners(speaker: Agent, say: string, time: string): void {
+    for (const other of this.world.agents) {
+      if (other === speaker || !this.world.thinkingIds.has(other.spec.id)) continue;
+      if (other.x !== speaker.x || other.y !== speaker.y) continue;
+      this.rememberInBackground(other.spec.id, `At ${time}, ${speaker.spec.name} said to you: "${say}"`);
+    }
   }
 
   // Embed the situation and return the texts of the top memories. On any failure, recall nothing rather than

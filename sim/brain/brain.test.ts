@@ -326,6 +326,26 @@ describe("brain", () => {
     assert.equal(brain.memoryOf("maren").all()[0].importance, ROUTINE_IMPORTANCE);
   });
 
+  it("a thinking listener remembers what it heard", async () => {
+    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" }), rating(5)], ["maren", "dorrik"]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    await brain.flushMemories();
+    assert.match(brain.memoryOf("maren").all()[0].text, /Maren said: "Fresh bread!"/);
+    const heard = brain.memoryOf("dorrik").all();
+    assert.equal(heard.length, 1);
+    assert.match(heard[0].text, /Maren said to you: "Fresh bread!"/);
+  });
+
+  it("nobody else remembers it: not agents without a mind, not agents elsewhere", async () => {
+    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" }), rating(5)], ["maren", "ilsa"]);
+    runToDecisionPoint(world, brain);
+    await settle(brain);
+    await brain.flushMemories();
+    assert.equal(brain.memoryOf("dorrik").size, 0, "Dorrik is right there but does not think");
+    assert.equal(brain.memoryOf("ilsa").size, 0, "Ilsa thinks but is not there");
+  });
+
   it("does not remember a fallback", async () => {
     const { world, brain } = setup(["garbage"]);
     runToDecisionPoint(world, brain);
