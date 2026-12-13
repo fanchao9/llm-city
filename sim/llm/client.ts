@@ -2,9 +2,9 @@
 //
 //   chat()      raw call, returns text plus token counts and timing
 //   chatJson()  chat with a Zod schema: forces the JSON shape, validates it, retries once
-//   embed()     text -> vectors, used for memory retrieval later
+//   embed()     text -> vectors, used to find relevant memories
 //
-// Every call goes through a queue that runs one request at a time (the GPU does one generation at a time anyway).
+// Every call goes through a queue that runs one request at a time, since the GPU only handles one at a time anyway.
 import { z } from "zod";
 import { config } from "../config";
 
@@ -128,8 +128,8 @@ export function toFormat(schema: z.ZodType): object {
   return format;
 }
 
-// Asks for JSON matching `schema`. The schema in `format` forces the shape. Zod then checks the rules JSON schema
-// cannot express. Tries up to `maxAttempts` times and never throws: the caller picks a fallback when ok is false.
+// Asks for JSON matching `schema`. The schema in `format` forces the shape, then Zod checks the rules the JSON
+// schema can't express. Retries up to `maxAttempts` times. Never throws: when ok is false the caller picks a fallback.
 export async function chatJson<T>(
   client: Pick<LlmClient, "chat">,
   schema: z.ZodType<T>,
