@@ -297,7 +297,7 @@ describe("brain", () => {
     await brain.flushMemories();
     const memories = brain.memoryOf("maren").all();
     assert.equal(memories.length, 1);
-    assert.match(memories[0].text, /Maren said: "Fresh bread!"/);
+    assert.match(memories[0].text, /Maren said to Dorrik: "Fresh bread!"/);
     assert.equal(memories[0].importance, 6);
   });
 
@@ -331,7 +331,7 @@ describe("brain", () => {
     runToDecisionPoint(world, brain);
     await settle(brain);
     await brain.flushMemories();
-    assert.match(brain.memoryOf("maren").all()[0].text, /Maren said: "Fresh bread!"/);
+    assert.match(brain.memoryOf("maren").all()[0].text, /Maren said to Dorrik: "Fresh bread!"/);
     const heard = brain.memoryOf("dorrik").all();
     assert.equal(heard.length, 1);
     assert.match(heard[0].text, /Maren said to you: "Fresh bread!"/);
@@ -344,6 +344,19 @@ describe("brain", () => {
     await brain.flushMemories();
     assert.equal(brain.memoryOf("dorrik").size, 0, "Dorrik is right there but does not think");
     assert.equal(brain.memoryOf("ilsa").size, 0, "Ilsa thinks but is not there");
+  });
+
+  it("the speaker's memory names everyone who heard", async () => {
+    const { world, brain } = setup([decision({ action: "speak", say: "Hello all" }), rating(3)]);
+    runToDecisionPoint(world, brain);
+    const maren = world.agent("maren");
+    for (const id of ["edda", "ilsa"]) {
+      world.agent(id).x = maren.x;
+      world.agent(id).y = maren.y;
+    }
+    await settle(brain);
+    await brain.flushMemories();
+    assert.match(brain.memoryOf("maren").all()[0].text, /said to Dorrik, Ilsa and Edda: "Hello all"/);
   });
 
   it("does not remember a fallback", async () => {
