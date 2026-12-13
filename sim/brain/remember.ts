@@ -1,13 +1,12 @@
-// Records an observation into an agent's memory stream, asking the LLM to rate how important it is and
-// to embed it for later relevance search. Both calls go through the shared queue in the client.
-// Nothing here throws: a memory we fail to score or embed is still worth keeping, so we store it with
-// a default importance and/or a null embedding and move on.
+// Saves an observation to an agent's memory: the LLM rates how important it is, and it gets embedded so it
+// can be found later by meaning. Nothing here throws. A memory we couldn't rate or embed is still worth
+// keeping, so it's stored with a default importance and/or no embedding.
 import { z } from "zod";
 import { chatJson } from "../llm/client";
 import type { LlmClient } from "../llm/client";
 import type { Memory, MemoryStore } from "../world/memory";
 
-// Used when the model won't give a usable rating. Mid-low, so an unrated memory doesn't crowd out real ones.
+// Used when the model can't give a usable rating. Lowish, so unrated memories don't crowd out real ones.
 export const DEFAULT_IMPORTANCE = 3;
 
 const ratingSchema = z.object({
@@ -38,8 +37,8 @@ export async function rateImportance(client: Pick<LlmClient, "chat">, text: stri
   return result.ok ? result.value.importance : DEFAULT_IMPORTANCE;
 }
 
-// Rate and embed an observation, then append it to the store. Never throws.
-// Pass `importance` to skip the rating call for things whose weight is already known.
+// Rate and embed an observation, then add it to the store. Never throws.
+// Pass `importance` to skip the rating call when we already know how much it matters.
 export async function remember(
   client: LlmClient,
   store: MemoryStore,

@@ -1,4 +1,4 @@
-// Builds the prompt for a decision point. Every fact in it comes from the world, so the model never has to recall anything.
+// Builds the prompt for a decision point. Every fact comes from the world, so the model never has to remember anything.
 import { formatMinute, timeAtTick } from "../world/clock";
 import { PERSONAS } from "../world/personas";
 import type { World } from "../world/world";
@@ -6,8 +6,8 @@ import type { World } from "../world/world";
 export type Prompt = {
   system: string;
   user: string;
-  // Just the facts about the moment (time, place, who's here), without the memories or the action menu.
-  // This is what gets embedded to look up relevant memories.
+  // Only the facts about the moment (time, place, who's here), no memories or action menu. This is what
+  // gets embedded to find relevant memories.
   situation: string;
   // Place ids the agent can pick for move_to.
   targets: string[];
@@ -15,7 +15,7 @@ export type Prompt = {
   canSpeak: boolean;
 };
 
-// `memories` are recalled observations, most relevant first, injected so the agent can act on its past.
+// `memories` are recalled observations, most relevant first.
 export function buildPrompt(world: World, agentId: string, memories: string[] = []): Prompt {
   const agent = world.agent(agentId);
   const persona = PERSONAS[agentId];
