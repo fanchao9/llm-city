@@ -1,6 +1,6 @@
-// Picks the few memories worth recalling for the current situation. Pure math, no LLM here: the caller
-// embeds the situation and passes that query vector in. Score = recency + importance + relevance, each
-// normalized to 0-1 and weighted, following Park et al. (Generative Agents).
+// Picks the few memories worth recalling right now. Plain math, no LLM: the caller embeds the situation and
+// passes that vector in. Score = recency + importance + relevance, each scaled to 0-1 and weighted
+// (as in Park et al., Generative Agents).
 import { MINUTES_PER_DAY } from "./clock";
 import type { Memory } from "./memory";
 

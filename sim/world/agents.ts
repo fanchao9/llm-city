@@ -134,8 +134,8 @@ export class Agent {
     return this.path.length > 0;
   }
 
-  // Advance one tick. Returns true when the agent has just arrived at the place its schedule asked for.
-  // That is a decision point. Arriving at a place the LLM chose is not, so the LLM cannot chain moves forever.
+  // Advance one tick. Returns true when the agent has just arrived where its schedule sent it, which is a
+  // decision point. Arriving somewhere the LLM chose doesn't count, so it can't chain moves forever.
   update(minuteOfDay: number): boolean {
     const scheduled = this.scheduledLocation(minuteOfDay);
     if (scheduled !== this.lastScheduled) {

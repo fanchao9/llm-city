@@ -1,5 +1,5 @@
-// Who each NPC is. The LLM only sees this text, so everything it should know about a character goes here.
-// Agents without an LLM (the default for all but Maren) ignore their persona.
+// Who each NPC is. The LLM only knows what's written here, so put everything about a character in this file.
+// Agents without an LLM (everyone but Maren by default) don't use their persona.
 export type Persona = {
   occupation: string;
   traits: string[];

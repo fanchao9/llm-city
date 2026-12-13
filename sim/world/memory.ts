@@ -1,7 +1,7 @@
-// An agent's memory stream: an append-only list of natural-language observations, each stamped with game time.
-// This is the raw store only. Importance rating and embeddings are added later (they need the LLM), and
-// retrieval scoring lives elsewhere. Nothing here is ever edited or removed.
-// Given a file path, every memory is also appended to that file (JSONL) and loaded again on startup.
+// An agent's memory stream: an append-only list of plain-text observations, each stamped with game time.
+// This is just the store. Rating, embedding (both need the LLM) and retrieval scoring live elsewhere.
+// Memories are never edited or removed. Given a file path, each one is also appended to a JSONL file and
+// loaded again on startup.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -17,7 +17,7 @@ export type Memory = {
   embedding: number[] | null;
 };
 
-// What the caller supplies when recording a memory. Everything else is derived or filled in later.
+// What the caller provides when adding a memory. The rest is derived or filled in later.
 export type NewMemory = {
   tick: number;
   text: string;
@@ -38,15 +38,15 @@ const StoredMemory = z.object({
 export class MemoryStore {
   private readonly memories: Memory[] = [];
   private nextId = 1;
-  // The world clock restarts at tick 0 every run. This pushes new memories past the saved ones, so old
-  // memories always count as older than new ones.
+  // The world clock restarts at tick 0 every run, so this shifts new memories past the saved ones. That way
+  // old memories always count as older.
   private offset = 0;
 
   constructor(private file: string | null = null) {
     if (file) this.load(file);
   }
 
-  // Stop writing to the file. Used when the world is reset, so a late memory from the old run is dropped.
+  // Stop writing to the file. Called on reset, so a late memory from the old run doesn't get saved.
   close(): void {
     this.file = null;
   }

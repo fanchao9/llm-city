@@ -1,6 +1,6 @@
-// Asks the LLM what a thinking agent should do at a decision point, checks the answer, and applies it.
-// The server pauses the clock while `busy` is true, so the world doesn't move on while we wait.
-// If the model can't give a valid answer in two tries, the agent just follows its schedule.
+// Asks the LLM what a thinking agent does at a decision point, checks the answer and applies it.
+// The server holds the clock while `busy` is true, so the world waits for the answer.
+// Two bad answers in a row and the agent just follows its schedule.
 import { join } from "node:path";
 import { z } from "zod";
 import { DECISION_ACTIONS } from "../protocol";
@@ -19,7 +19,7 @@ export const MAX_SAY_LENGTH = 200;
 
 export const ROUTINE_IMPORTANCE = 2;
 
-// Built per call, because where the agent can go and whether it can speak depend on where it is now.
+// Built per call: where the agent can go, and whether it can speak, depends on where it is.
 export function decisionSchema(targets: string[], canSpeak = true) {
   const actions = DECISION_ACTIONS.filter((a) => canSpeak || a !== "speak") as [
     AgentDecision["action"],
@@ -27,7 +27,7 @@ export function decisionSchema(targets: string[], canSpeak = true) {
   ];
   return z
     .object({
-      // "thought" comes first so the model reasons before it picks an action.
+      // thought goes first so the model thinks before it picks an action.
       thought: z.string().describe("One short sentence of private reasoning."),
       action: z.enum(actions),
       target: z.enum(["none", ...targets] as [string, ...string[]]).describe('Where to go. Use "none" unless action is move_to.'),
@@ -52,6 +52,12 @@ export function normalize(decision: AgentDecision): AgentDecision {
   };
 }
 
+// "A", "A and B", "A, B and C"
+function joinNames(names: string[]): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 export const FALLBACK_DECISION: AgentDecision = {
   thought: "(no valid answer from the model)",
   action: "continue",
@@ -64,7 +70,7 @@ export class Brain {
   private disposed = false;
   private nextCallId = 1;
   private readonly memories = new Map<string, MemoryStore>();
-  // The memory write from each agent's last decision, which runs in the background.
+  // Each agent's latest background memory write.
   private readonly pendingMemory = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -72,9 +78,9 @@ export class Brain {
     private readonly client: LlmClient,
     // Called when a decision finishes.
     private readonly onCall: (record: CallRecord) => void,
-    // Called when agent state changes outside a step (a decision was applied).
+    // Called when something changed outside a step, like a decision being applied.
     private readonly onChange: () => void,
-    // Folder for saved memories (one file per agent). null keeps them in memory only.
+    // Where memories are saved, one file per agent. null keeps them in memory only.
     private readonly memoryDir: string | null = null,
   ) {}
 
@@ -88,13 +94,13 @@ export class Brain {
     for (const id of this.world.takeDecisionPoints()) void this.think(id);
   }
 
-  // Drop answers still in flight, e.g. after a reset.
+  // Drop answers still in flight (e.g. after a reset) and stop writing memory files.
   dispose(): void {
     this.disposed = true;
     for (const store of this.memories.values()) store.close();
   }
 
-  // One memory stream per thinking agent, created on first use. Loads the saved file if there is one.
+  // One memory stream per thinking agent, made on first use and loaded from disk if one was saved.
   memoryOf(agentId: string): MemoryStore {
     let store = this.memories.get(agentId);
     if (!store) {
@@ -104,7 +110,7 @@ export class Brain {
     return store;
   }
 
-  // Resolves when the background memory writes are done. Mostly useful in tests.
+  // Waits for the background memory writes to finish. Mostly for tests.
   async flushMemories(): Promise<void> {
     await Promise.all(this.pendingMemory.values());
   }
@@ -118,10 +124,10 @@ export class Brain {
       const time = timeAtTick(this.world.tick);
       const store = this.memoryOf(agentId);
 
-      // Let the last decision's memory finish first, so it can be recalled this time.
+      // Wait for the last memory write, so this decision can recall it.
       await this.pendingMemory.get(agentId);
 
-      // Recall: embed the current situation and pull the most relevant past memories into the prompt.
+      // Find the memories that match the current situation.
       const recalled = await this.recall(store, buildPrompt(this.world, agentId).situation);
       if (this.disposed) return;
 
@@ -166,11 +172,11 @@ export class Brain {
         recalled,
       });
 
-      // A fallback isn't a real choice, so it isn't worth remembering.
+      // A fallback wasn't a real choice, so don't remember it.
       if (source === "llm") {
-        // Doing the routine is rarely interesting, so skip the model call that rates it.
+        // Routine isn't worth a model call to rate.
         const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
-        this.rememberInBackground(agentId, this.observationText(agent.spec.name, time.text, decision), importance);
+        this.rememberInBackground(agentId, this.observationText(agent, time.text, decision), importance);
         if (decision.action === "speak") this.tellListeners(agent, decision.say, time.text);
       }
     } catch (e) {
@@ -182,9 +188,8 @@ export class Brain {
     }
   }
 
-  // Rating and embedding take a couple of model calls. They run after the decision is applied, so the
-  // clock doesn't wait for them.
-  // Writes for one agent run one after another, so none gets lost or overtaken.
+  // Rating and embedding take a couple of model calls, so they run after the decision is applied and the
+  // clock doesn't wait. Writes for one agent go one after another, so none get lost or overtaken.
   private rememberInBackground(agentId: string, text: string, importance?: number): void {
     const store = this.memoryOf(agentId);
     const tick = this.world.tick;
@@ -198,17 +203,21 @@ export class Brain {
     this.pendingMemory.set(agentId, task);
   }
 
-  // Thinking agents on the same tile hear what the speaker said, and remember it.
+  // Everyone else standing on the same tile.
+  private nearbyAgents(agent: Agent): Agent[] {
+    return this.world.agents.filter((a) => a !== agent && a.x === agent.x && a.y === agent.y);
+  }
+
+  // Thinking agents nearby hear it and remember it.
   private tellListeners(speaker: Agent, say: string, time: string): void {
-    for (const other of this.world.agents) {
-      if (other === speaker || !this.world.thinkingIds.has(other.spec.id)) continue;
-      if (other.x !== speaker.x || other.y !== speaker.y) continue;
+    for (const other of this.nearbyAgents(speaker)) {
+      if (!this.world.thinkingIds.has(other.spec.id)) continue;
       this.rememberInBackground(other.spec.id, `At ${time}, ${speaker.spec.name} said to you: "${say}"`);
     }
   }
 
-  // Embed the situation and return the texts of the top memories. On any failure, recall nothing rather than
-  // block the decision; the agent then acts as it did before it had memory.
+  // Embed the situation and return the text of the top memories. If anything fails we recall nothing and
+  // carry on, so the agent behaves as it did before it had memory.
   private async recall(store: MemoryStore, situation: string): Promise<string[]> {
     if (store.size === 0) return [];
     try {
@@ -221,12 +230,16 @@ export class Brain {
     }
   }
 
-  private observationText(name: string, time: string, decision: AgentDecision): string {
+  private observationText(agent: Agent, time: string, decision: AgentDecision): string {
+    const name = agent.spec.name;
     switch (decision.action) {
       case "move_to":
         return `At ${time}, ${name} decided to head to ${this.world.map.location(decision.target).name}.`;
-      case "speak":
-        return `At ${time}, ${name} said: "${decision.say}"`;
+      case "speak": {
+        const heardBy = this.nearbyAgents(agent).map((a) => a.spec.name);
+        const to = heardBy.length > 0 ? ` to ${joinNames(heardBy)}` : "";
+        return `At ${time}, ${name} said${to}: "${decision.say}"`;
+      }
       default:
         return `At ${time}, ${name} carried on with the routine.`;
     }
