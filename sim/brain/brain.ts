@@ -111,70 +111,13 @@ export class Brain {
     await Promise.all(this.pendingMemory.values());
   }
 
+  // Holds the clock (via `pending`) and shows the agent as thinking while a decision is made.
   private async think(agentId: string): Promise<void> {
     const agent = this.world.agent(agentId);
     agent.thinking = true;
     this.pending++;
     try {
-      const started = performance.now();
-      const time = timeAtTick(this.world.tick);
-      const store = this.memoryOf(agentId);
-
-      // Wait for the last memory write, so this decision can recall it.
-      await this.pendingMemory.get(agentId);
-
-      // Find the memories that match the current situation.
-      const recalled = await this.recall(store, buildPrompt(this.world, agentId).situation);
-      if (this.disposed) return;
-
-      const prompt = buildPrompt(this.world, agentId, recalled);
-      const schema = decisionSchema(prompt.targets, prompt.actions);
-
-      const result = await chatJson(this.client, schema, {
-        messages: [
-          { role: "system", content: prompt.system },
-          { role: "user", content: prompt.user },
-        ],
-        temperature: 0.7,
-        maxTokens: 300,
-      });
-      if (this.disposed) return;
-
-      const source = result.ok ? "llm" : "fallback";
-      const decision = result.ok ? normalize(result.value) : FALLBACK_DECISION;
-      agent.applyDecision(decision, this.world.tick);
-
-      if (!result.ok) {
-        const reason = result.attempts.at(-1)?.error ?? "unknown error";
-        console.warn(`[brain] ${agent.spec.name}: no valid decision (${reason}). Carrying on with the routine.`);
-      }
-
-      const outcome = this.describeOutcome(decision, source, result.attempts.at(-1)?.error ?? null);
-      this.onCall({
-        id: this.nextCallId++,
-        agentId,
-        agentName: agent.spec.name,
-        day: time.day,
-        time: time.text,
-        model: this.client.model,
-        system: prompt.system,
-        user: prompt.user,
-        schema: toFormat(schema),
-        attempts: result.attempts,
-        source,
-        decision,
-        outcome,
-        durationMs: Math.round(performance.now() - started),
-        recalled,
-      });
-
-      // A fallback wasn't a real choice, so don't remember it.
-      if (source === "llm") {
-        // Routine isn't worth a model call to rate.
-        const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
-        this.rememberInBackground(agentId, this.observationText(agent, time.text, decision), importance);
-        if (decision.action === "speak") this.tellListeners(agent, decision.say, time.text);
-      }
+      await this.takeTurn(agentId);
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
@@ -182,6 +125,72 @@ export class Brain {
       agent.thinking = false;
       if (!this.disposed) this.onChange();
     }
+  }
+
+  // One decision for one agent: recall, ask the model, apply the answer, remember it.
+  // Returns null if the brain was disposed while waiting.
+  private async takeTurn(agentId: string): Promise<AgentDecision | null> {
+    const agent = this.world.agent(agentId);
+    const started = performance.now();
+    const time = timeAtTick(this.world.tick);
+    const store = this.memoryOf(agentId);
+
+    // Wait for the last memory write, so this decision can recall it.
+    await this.pendingMemory.get(agentId);
+
+    // Find the memories that match the current situation.
+    const recalled = await this.recall(store, buildPrompt(this.world, agentId).situation);
+    if (this.disposed) return null;
+
+    const prompt = buildPrompt(this.world, agentId, recalled);
+    const schema = decisionSchema(prompt.targets, prompt.actions);
+
+    const result = await chatJson(this.client, schema, {
+      messages: [
+        { role: "system", content: prompt.system },
+        { role: "user", content: prompt.user },
+      ],
+      temperature: 0.7,
+      maxTokens: 300,
+    });
+    if (this.disposed) return null;
+
+    const source = result.ok ? "llm" : "fallback";
+    const decision = result.ok ? normalize(result.value) : FALLBACK_DECISION;
+    agent.applyDecision(decision, this.world.tick);
+
+    if (!result.ok) {
+      const reason = result.attempts.at(-1)?.error ?? "unknown error";
+      console.warn(`[brain] ${agent.spec.name}: no valid decision (${reason}). Carrying on with the routine.`);
+    }
+
+    const outcome = this.describeOutcome(decision, source, result.attempts.at(-1)?.error ?? null);
+    this.onCall({
+      id: this.nextCallId++,
+      agentId,
+      agentName: agent.spec.name,
+      day: time.day,
+      time: time.text,
+      model: this.client.model,
+      system: prompt.system,
+      user: prompt.user,
+      schema: toFormat(schema),
+      attempts: result.attempts,
+      source,
+      decision,
+      outcome,
+      durationMs: Math.round(performance.now() - started),
+      recalled,
+    });
+
+    // A fallback wasn't a real choice, so don't remember it.
+    if (source === "llm") {
+      // Routine isn't worth a model call to rate.
+      const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
+      this.rememberInBackground(agentId, this.observationText(agent, time.text, decision), importance);
+      if (decision.action === "speak") this.tellListeners(agent, decision.say, time.text);
+    }
+    return decision;
   }
 
   // Rating and embedding take a couple of model calls, so they run after the decision is applied and the
