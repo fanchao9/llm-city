@@ -85,15 +85,45 @@ describe("prompt", () => {
   it("only offers speak when someone is here to hear it", () => {
     const world = new World({ thinkingIds: ["maren"] });
     const alone = buildPrompt(world, "maren");
-    assert.equal(alone.canSpeak, false);
+    assert.deepEqual(alone.actions, ["continue", "move_to"]);
     assert.doesNotMatch(alone.user, /- speak:/);
 
     const maren = world.agent("maren");
     world.agent("dorrik").x = maren.x;
     world.agent("dorrik").y = maren.y;
     const together = buildPrompt(world, "maren");
-    assert.equal(together.canSpeak, true);
+    assert.deepEqual(together.actions, ["continue", "move_to", "speak"]);
     assert.match(together.user, /- speak:/);
+  });
+
+  describe("when replying to someone", () => {
+    function talking() {
+      const world = new World({ thinkingIds: ["maren", "dorrik"] });
+      const maren = world.agent("maren");
+      world.agent("dorrik").x = maren.x;
+      world.agent("dorrik").y = maren.y;
+      return buildPrompt(world, "dorrik", [], { speaker: "Maren", line: "Fresh bread today!" });
+    }
+
+    it("shows what was said, in the prompt and in the situation used to find memories", () => {
+      const prompt = talking();
+      assert.match(prompt.user, /Maren just said to you: "Fresh bread today!"/);
+      assert.match(prompt.situation, /Maren just said to you: "Fresh bread today!"/);
+    });
+
+    it("only offers reply or stay quiet, not walking away", () => {
+      const prompt = talking();
+      assert.deepEqual(prompt.actions, ["continue", "speak"]);
+      assert.match(prompt.user, /- speak: reply out loud/);
+      assert.match(prompt.user, /- continue: say nothing/);
+      assert.doesNotMatch(prompt.user, /move_to|Places you can go|routine put you here/);
+    });
+
+    it("leaves the normal prompt unchanged when nobody spoke", () => {
+      const world = new World({ thinkingIds: ["maren"] });
+      assert.match(buildPrompt(world, "maren").user, /Places you can go/);
+      assert.doesNotMatch(buildPrompt(world, "maren").user, /just said to you/);
+    });
   });
 
   it("lists who is standing here", () => {
@@ -124,8 +154,14 @@ describe("decision schema", () => {
     assert.equal(schema.safeParse(JSON.parse(decision({ action: "speak", say: "  " }))).success, false);
   });
 
+  it("rejects walking away when the agent is only replying", () => {
+    const reply = decisionSchema(["park"], ["continue", "speak"]);
+    assert.equal(reply.safeParse(JSON.parse(decision({ action: "move_to", target: "park" }))).success, false);
+    assert.ok(reply.safeParse(JSON.parse(decision({ action: "speak", say: "Thanks!" }))).success);
+  });
+
   it("rejects speak when nobody is there to hear it", () => {
-    const alone = decisionSchema(["park"], false);
+    const alone = decisionSchema(["park"], ["continue", "move_to"]);
     assert.equal(alone.safeParse(JSON.parse(decision({ action: "speak", say: "Hello?" }))).success, false);
     assert.ok(alone.safeParse(JSON.parse(decision({}))).success);
   });

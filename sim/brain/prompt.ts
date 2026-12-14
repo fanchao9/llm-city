@@ -1,7 +1,12 @@
 // Builds the prompt for a decision point. Every fact comes from the world, so the model never has to remember anything.
+import { DECISION_ACTIONS } from "../protocol";
+import type { AgentDecision } from "../protocol";
 import { formatMinute, timeAtTick } from "../world/clock";
 import { PERSONAS } from "../world/personas";
 import type { World } from "../world/world";
+
+// A line someone just said to the agent.
+export type Heard = { speaker: string; line: string };
 
 export type Prompt = {
   system: string;
@@ -11,12 +16,13 @@ export type Prompt = {
   situation: string;
   // Place ids the agent can pick for move_to.
   targets: string[];
-  // Speaking needs someone to hear it.
-  canSpeak: boolean;
+  // What the agent can do right now. Speaking needs someone to hear it, and an agent that's being
+  // talked to can only answer or stay quiet.
+  actions: AgentDecision["action"][];
 };
 
-// `memories` are recalled observations, most relevant first.
-export function buildPrompt(world: World, agentId: string, memories: string[] = []): Prompt {
+// `memories` are recalled observations, most relevant first. `heard` is set when the agent is replying.
+export function buildPrompt(world: World, agentId: string, memories: string[] = [], heard?: Heard): Prompt {
   const agent = world.agent(agentId);
   const persona = PERSONAS[agentId];
   if (!persona) throw new Error(`No persona for "${agentId}" in sim/world/personas.ts`);
@@ -32,6 +38,10 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
   const nearby = world.agents.filter((a) => a !== agent && a.x === agent.x && a.y === agent.y);
   const next = agent.nextScheduled(minuteOfDay);
 
+  const actions = DECISION_ACTIONS.filter(
+    (a) => a === "continue" || (a === "move_to" && !heard) || (a === "speak" && nearby.length > 0),
+  );
+
   const system = [
     `You are ${agent.spec.name}, the ${persona.occupation} of LLM City, a small town.`,
     `Personality: ${persona.traits.join(", ")}.`,
@@ -44,23 +54,40 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
   const situation = [
     `It is ${time} on day ${day}. You are at ${here.name}.`,
     nearby.length > 0 ? `Here with you: ${nearby.map((a) => a.spec.name).join(", ")}.` : "Nobody else is here.",
+    ...(heard ? [`${heard.speaker} just said to you: "${heard.line}"`] : []),
     next
       ? `Your usual routine: at ${formatMinute(next.from)} you go to ${world.map.location(next.locationId).name}.`
       : "Your usual routine has nothing else planned for today.",
+  ];
+
+  const menu = [
+    heard ? "- continue: say nothing and carry on." : "- continue: stay here and carry on with your routine.",
+    ...(actions.includes("move_to")
+      ? ["- move_to: walk somewhere else instead. Set target to the place id. You return to your routine when it next changes."]
+      : []),
+    ...(actions.includes("speak")
+      ? [
+          heard
+            ? "- speak: reply out loud. Set say to your reply."
+            : "- speak: say something out loud to the people here. Set say to what you say.",
+        ]
+      : []),
   ];
 
   const user = [
     ...(memories.length > 0 ? [`What you remember:\n${memories.map((m) => `- ${m}`).join("\n")}`, ""] : []),
     ...situation,
     "",
-    `Places you can go: ${places.map((p) => `${p.id} (${p.name})`).join(", ")}.`,
-    "",
-    "Your routine put you here, and following it is usually the right choice. Only do something else if you have a good reason.",
+    ...(heard
+      ? [`${heard.speaker} is talking to you. Reply, or stay quiet if you have nothing to say.`]
+      : [
+          `Places you can go: ${places.map((p) => `${p.id} (${p.name})`).join(", ")}.`,
+          "",
+          "Your routine put you here, and following it is usually the right choice. Only do something else if you have a good reason.",
+        ]),
     "",
     "Choose one action:",
-    "- continue: stay here and carry on with your routine.",
-    "- move_to: walk somewhere else instead. Set target to the place id. You return to your routine when it next changes.",
-    ...(nearby.length > 0 ? ["- speak: say something out loud to the people here. Set say to what you say."] : []),
+    ...menu,
     "",
     "What do you do next?",
   ].join("\n");
@@ -70,6 +97,6 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
     user,
     situation: situation.join(" "),
     targets: places.map((p) => p.id),
-    canSpeak: nearby.length > 0,
+    actions,
   };
 }
