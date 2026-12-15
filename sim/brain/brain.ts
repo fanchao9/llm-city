@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { DECISION_ACTIONS } from "../protocol";
 import type { AgentDecision, CallRecord } from "../protocol";
+import { config } from "../config";
 import { chatJson, toFormat } from "../llm/client";
 import type { LlmClient } from "../llm/client";
 import { timeAtTick } from "../world/clock";
@@ -79,6 +80,8 @@ export class Brain {
     private readonly onChange: () => void,
     // Where memories are saved, one file per agent. null keeps them in memory only.
     private readonly memoryDir: string | null = null,
+    // The most lines one conversation can have, counting the first. 1 means nobody replies.
+    private readonly maxLines: number = config.conversationLines,
   ) {}
 
   // True while we're waiting on the model. Don't advance the clock.
@@ -119,7 +122,7 @@ export class Brain {
     this.pending++;
     try {
       const decision = await this.takeTurn(agentId);
-      if (decision?.action === "speak") await this.reply(agent, decision.say);
+      if (decision?.action === "speak") await this.converse(agent, decision.say);
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
@@ -129,13 +132,30 @@ export class Brain {
     }
   }
 
-  // The first thinking agent nearby answers the line, or stays quiet. Just one reply for now.
-  private async reply(speaker: Agent, line: string): Promise<void> {
-    const listener = this.nearbyAgents(speaker).find((a) => this.world.thinkingIds.has(a.spec.id));
-    if (!listener) return;
+  // Thinking agents nearby answer in turn, until someone stays quiet or `maxLines` lines have been spoken.
+  private async converse(opener: Agent, firstLine: string): Promise<void> {
+    const lastSpoke = new Map<Agent, number>([[opener, 0]]);
+    let speaker = opener;
+    let line = firstLine;
+    for (let lines = 1; lines < this.maxLines; lines++) {
+      // Whoever has gone longest without speaking answers next, so three people take turns.
+      const listener = this.nearbyAgents(speaker)
+        .filter((a) => this.world.thinkingIds.has(a.spec.id))
+        .sort((a, b) => (lastSpoke.get(a) ?? -1) - (lastSpoke.get(b) ?? -1))[0];
+      if (!listener) return;
+
+      const reply = await this.reply(listener, { speaker: speaker.spec.name, line });
+      if (reply?.action !== "speak") return;
+      lastSpoke.set(listener, lines);
+      speaker = listener;
+      line = reply.say;
+    }
+  }
+
+  private async reply(listener: Agent, heard: Heard): Promise<AgentDecision | null> {
     listener.thinking = true;
     try {
-      await this.takeTurn(listener.spec.id, { speaker: speaker.spec.name, line });
+      return await this.takeTurn(listener.spec.id, heard);
     } finally {
       listener.thinking = false;
     }

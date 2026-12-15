@@ -53,22 +53,32 @@ async function settle(brain: Brain) {
   assert.equal(brain.busy, false, "brain never finished");
 }
 
-function setup(answers: ConstructorParameters<typeof FakeClient>[0], thinkingIds = ["maren"], memoryDir: string | null = null) {
+function setup(
+  answers: ConstructorParameters<typeof FakeClient>[0],
+  thinkingIds = ["maren"],
+  memoryDir: string | null = null,
+  maxLines?: number,
+) {
   const world = new World({ thinkingIds });
   const records: CallRecord[] = [];
   const client = new FakeClient(answers);
-  const brain = new Brain(world, client, (r) => records.push(r), () => {}, memoryDir);
+  const brain = new Brain(world, client, (r) => records.push(r), () => {}, memoryDir, maxLines);
   return { world, brain, client, records };
 }
 
 const rating = (n: number) => JSON.stringify({ importance: n });
 
 // A fake model that tells the three kinds of request apart: rating a memory, replying, and the opening decision.
-const scripted = (opener: string, reply: string) => (request: ChatRequest) => {
-  const text = request.messages.map((m) => m.content).join("\n");
-  if (/rate how important/.test(text)) return rating(5);
-  if (/just said to you/.test(text)) return reply;
-  return opener;
+// Replies come out in order, and the last one repeats.
+const scripted = (opener: string, reply: string | string[]) => {
+  const replies = [reply].flat();
+  let used = 0;
+  return (request: ChatRequest) => {
+    const text = request.messages.map((m) => m.content).join("\n");
+    if (/rate how important/.test(text)) return rating(5);
+    if (/just said to you/.test(text)) return replies[Math.min(used++, replies.length - 1)];
+    return opener;
+  };
 };
 
 describe("prompt", () => {
@@ -413,7 +423,7 @@ describe("brain", () => {
 
     it("a thinking listener answers, and the answer is heard and remembered", async () => {
       const reply = decision({ action: "speak", say: "I'll take two!" });
-      const { world, brain, records } = setup(scripted(hello, reply), both);
+      const { world, brain, records } = setup(scripted(hello, reply), both, null, 2);
       runToDecisionPoint(world, brain);
       await settle(brain);
       await brain.flushMemories();
@@ -421,7 +431,7 @@ describe("brain", () => {
       assert.deepEqual(
         records.map((r) => r.agentId),
         ["maren", "dorrik"],
-        "one reply, and it does not start a chain",
+        "a limit of 2 lines allows one reply",
       );
       assert.match(records[1].user, /Maren just said to you: "Fresh bread!"/);
       assert.equal(world.agent("dorrik").state(world.tick).say, "I'll take two!");
@@ -451,6 +461,57 @@ describe("brain", () => {
       assert.equal(dorrik.length, 1, "only that he heard her");
       assert.match(dorrik[0].text, /said to you/);
       assert.equal(brain.memoryOf("maren").size, 1, "only her own line");
+    });
+
+    const speak = (say: string) => decision({ action: "speak", say });
+
+    it("goes back and forth until the line limit", async () => {
+      const { world, brain, records } = setup(scripted(hello, speak("Two loaves, please")), both, null, 4);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+      await brain.flushMemories();
+
+      assert.deepEqual(
+        records.map((r) => r.agentId),
+        ["maren", "dorrik", "maren", "dorrik"],
+      );
+      assert.equal(brain.memoryOf("maren").size, 4, "her two lines and the two she heard");
+      assert.equal(brain.memoryOf("dorrik").size, 4, "his two lines and the two he heard");
+    });
+
+    it("ends early when someone stays quiet", async () => {
+      const { world, brain, records } = setup(scripted(hello, [speak("Sounds good"), decision({})]), both, null, 6);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+
+      assert.deepEqual(
+        records.map((r) => [r.agentId, r.decision.action]),
+        [
+          ["maren", "speak"],
+          ["dorrik", "speak"],
+          ["maren", "continue"],
+        ],
+      );
+    });
+
+    it("three people take turns instead of two doing all the talking", async () => {
+      const { world, brain, records } = setup(scripted(hello, speak("Oh?")), ["maren", "dorrik", "ilsa"], null, 4);
+      runToDecisionPoint(world, brain);
+      world.agent("ilsa").x = world.agent("maren").x;
+      world.agent("ilsa").y = world.agent("maren").y;
+      await settle(brain);
+
+      assert.deepEqual(
+        records.map((r) => r.agentId),
+        ["maren", "dorrik", "ilsa", "maren"],
+      );
+    });
+
+    it("a limit of 1 means nobody replies", async () => {
+      const { world, brain, records } = setup(scripted(hello, speak("Hi")), both, null, 1);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+      assert.equal(records.length, 1);
     });
 
     it("nobody answers when the listener has no mind of their own", async () => {

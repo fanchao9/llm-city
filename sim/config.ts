@@ -9,6 +9,7 @@ export const config = {
     .split(",")
     .map((id) => id.trim())
     .filter(Boolean),
+  conversationLines: Number(process.env.CONVERSATION_LINES ?? 4),
   dataDir: process.env.DATA_DIR ?? "data",
   simPort: Number(process.env.SIM_PORT ?? 4000),
   uiOrigins: (process.env.UI_ORIGINS ?? "http://localhost:3000,http://127.0.0.1:3000").split(","),
