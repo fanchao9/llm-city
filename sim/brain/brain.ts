@@ -13,6 +13,7 @@ import { retrieve } from "../world/retrieval";
 import type { Agent } from "../world/agents";
 import type { World } from "../world/world";
 import { buildPrompt } from "./prompt";
+import type { Heard } from "./prompt";
 import { remember } from "./remember";
 
 export const MAX_SAY_LENGTH = 200;
@@ -117,7 +118,8 @@ export class Brain {
     agent.thinking = true;
     this.pending++;
     try {
-      await this.takeTurn(agentId);
+      const decision = await this.takeTurn(agentId);
+      if (decision?.action === "speak") await this.reply(agent, decision.say);
     } catch (e) {
       console.error(`[brain] decision for ${agentId} crashed:`, e);
     } finally {
@@ -127,9 +129,21 @@ export class Brain {
     }
   }
 
+  // The first thinking agent nearby answers the line, or stays quiet. Just one reply for now.
+  private async reply(speaker: Agent, line: string): Promise<void> {
+    const listener = this.nearbyAgents(speaker).find((a) => this.world.thinkingIds.has(a.spec.id));
+    if (!listener) return;
+    listener.thinking = true;
+    try {
+      await this.takeTurn(listener.spec.id, { speaker: speaker.spec.name, line });
+    } finally {
+      listener.thinking = false;
+    }
+  }
+
   // One decision for one agent: recall, ask the model, apply the answer, remember it.
-  // Returns null if the brain was disposed while waiting.
-  private async takeTurn(agentId: string): Promise<AgentDecision | null> {
+  // `heard` is set when the agent is replying to someone. Returns null if the brain was disposed while waiting.
+  private async takeTurn(agentId: string, heard?: Heard): Promise<AgentDecision | null> {
     const agent = this.world.agent(agentId);
     const started = performance.now();
     const time = timeAtTick(this.world.tick);
@@ -139,10 +153,12 @@ export class Brain {
     await this.pendingMemory.get(agentId);
 
     // Find the memories that match the current situation.
-    const recalled = await this.recall(store, buildPrompt(this.world, agentId).situation);
+    const recalled = (await this.recall(store, buildPrompt(this.world, agentId, [], heard).situation))
+      // The line being replied to is already in the prompt, don't list it twice.
+      .filter((text) => !heard || !text.includes(`said to you: "${heard.line}"`));
     if (this.disposed) return null;
 
-    const prompt = buildPrompt(this.world, agentId, recalled);
+    const prompt = buildPrompt(this.world, agentId, recalled, heard);
     const schema = decisionSchema(prompt.targets, prompt.actions);
 
     const result = await chatJson(this.client, schema, {
@@ -183,8 +199,9 @@ export class Brain {
       recalled,
     });
 
-    // A fallback wasn't a real choice, so don't remember it.
-    if (source === "llm") {
+    // A fallback wasn't a real choice, and staying quiet in a conversation isn't worth a memory.
+    const stayedQuiet = heard !== undefined && decision.action === "continue";
+    if (source === "llm" && !stayedQuiet) {
       // Routine isn't worth a model call to rate.
       const importance = decision.action === "continue" ? ROUTINE_IMPORTANCE : undefined;
       this.rememberInBackground(agentId, this.observationText(agent, time.text, decision), importance);

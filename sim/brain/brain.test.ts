@@ -15,10 +15,13 @@ import { buildPrompt } from "./prompt";
 class FakeClient implements LlmClient {
   readonly model = "fake";
   requests: ChatRequest[] = [];
-  constructor(private readonly answers: (string | Error)[]) {}
+  constructor(private readonly answers: (string | Error)[] | ((request: ChatRequest) => string | Error)) {}
 
   async chat(request: ChatRequest): Promise<ChatResult> {
-    const answer = this.answers[Math.min(this.requests.length, this.answers.length - 1)];
+    const answer =
+      typeof this.answers === "function"
+        ? this.answers(request)
+        : this.answers[Math.min(this.requests.length, this.answers.length - 1)];
     this.requests.push(request);
     if (answer instanceof Error) throw answer;
     return { content: answer, durationMs: 5, promptTokens: 10, completionTokens: 5 };
@@ -50,7 +53,7 @@ async function settle(brain: Brain) {
   assert.equal(brain.busy, false, "brain never finished");
 }
 
-function setup(answers: (string | Error)[], thinkingIds = ["maren"], memoryDir: string | null = null) {
+function setup(answers: ConstructorParameters<typeof FakeClient>[0], thinkingIds = ["maren"], memoryDir: string | null = null) {
   const world = new World({ thinkingIds });
   const records: CallRecord[] = [];
   const client = new FakeClient(answers);
@@ -59,6 +62,14 @@ function setup(answers: (string | Error)[], thinkingIds = ["maren"], memoryDir: 
 }
 
 const rating = (n: number) => JSON.stringify({ importance: n });
+
+// A fake model that tells the three kinds of request apart: rating a memory, replying, and the opening decision.
+const scripted = (opener: string, reply: string) => (request: ChatRequest) => {
+  const text = request.messages.map((m) => m.content).join("\n");
+  if (/rate how important/.test(text)) return rating(5);
+  if (/just said to you/.test(text)) return reply;
+  return opener;
+};
 
 describe("prompt", () => {
   it("states facts from the world and offers only valid places", () => {
@@ -363,7 +374,8 @@ describe("brain", () => {
   });
 
   it("a thinking listener remembers what it heard", async () => {
-    const { world, brain } = setup([decision({ action: "speak", say: "Fresh bread!" }), rating(5)], ["maren", "dorrik"]);
+    const hello = decision({ action: "speak", say: "Fresh bread!" });
+    const { world, brain } = setup(scripted(hello, decision({})), ["maren", "dorrik"]);
     runToDecisionPoint(world, brain);
     await settle(brain);
     await brain.flushMemories();
@@ -393,6 +405,60 @@ describe("brain", () => {
     await settle(brain);
     await brain.flushMemories();
     assert.match(brain.memoryOf("maren").all()[0].text, /said to Dorrik, Ilsa and Edda: "Hello all"/);
+  });
+
+  describe("replies", () => {
+    const hello = decision({ action: "speak", say: "Fresh bread!" });
+    const both = ["maren", "dorrik"];
+
+    it("a thinking listener answers, and the answer is heard and remembered", async () => {
+      const reply = decision({ action: "speak", say: "I'll take two!" });
+      const { world, brain, records } = setup(scripted(hello, reply), both);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+      await brain.flushMemories();
+
+      assert.deepEqual(
+        records.map((r) => r.agentId),
+        ["maren", "dorrik"],
+        "one reply, and it does not start a chain",
+      );
+      assert.match(records[1].user, /Maren just said to you: "Fresh bread!"/);
+      assert.equal(world.agent("dorrik").state(world.tick).say, "I'll take two!");
+      const marenHeard = brain.memoryOf("maren").all().map((m) => m.text);
+      assert.ok(marenHeard.some((t) => /Dorrik said to you: "I'll take two!"/.test(t)));
+    });
+
+    it("can only reply or stay quiet, and does not see the line twice", async () => {
+      const { world, brain, records } = setup(scripted(hello, decision({ action: "speak", say: "Hi" })), both);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+
+      const schema = records[1].schema as { properties: { action: { enum: string[] } } };
+      assert.deepEqual(schema.properties.action.enum, ["continue", "speak"]);
+      assert.deepEqual(records[1].recalled, [], "the line is in the prompt already, not also in the memories");
+    });
+
+    it("staying quiet ends it, and is not remembered", async () => {
+      const { world, brain, records } = setup(scripted(hello, decision({})), both);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+      await brain.flushMemories();
+
+      assert.equal(records.length, 2);
+      assert.equal(records[1].decision.action, "continue");
+      const dorrik = brain.memoryOf("dorrik").all();
+      assert.equal(dorrik.length, 1, "only that he heard her");
+      assert.match(dorrik[0].text, /said to you/);
+      assert.equal(brain.memoryOf("maren").size, 1, "only her own line");
+    });
+
+    it("nobody answers when the listener has no mind of their own", async () => {
+      const { world, brain, records } = setup(scripted(hello, decision({ action: "speak", say: "Hi" })), ["maren"]);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+      assert.equal(records.length, 1);
+    });
   });
 
   it("does not remember a fallback", async () => {
