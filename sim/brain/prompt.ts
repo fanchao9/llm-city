@@ -5,8 +5,10 @@ import { formatMinute, timeAtTick } from "../world/clock";
 import { PERSONAS } from "../world/personas";
 import type { World } from "../world/world";
 
-// A line someone just said to the agent.
-export type Heard = { speaker: string; line: string };
+export type Line = { speaker: string; line: string };
+
+// A line someone just said to the agent, plus the lines before it in the same conversation (oldest first).
+export type Heard = Line & { earlier?: Line[] };
 
 export type Prompt = {
   system: string;
@@ -79,7 +81,16 @@ export function buildPrompt(world: World, agentId: string, memories: string[] = 
     ...situation,
     "",
     ...(heard
-      ? [`${heard.speaker} is talking to you. Reply, or stay quiet if you have nothing to say.`]
+      ? [
+          ...(heard.earlier?.length
+            ? [
+                "Earlier in this conversation:",
+                ...heard.earlier.map((l) => `- ${l.speaker === agent.spec.name ? "You" : l.speaker}: "${l.line}"`),
+                "",
+              ]
+            : []),
+          `${heard.speaker} is talking to you. Reply, or stay quiet if you have nothing to say.`,
+        ]
       : [
           `Places you can go: ${places.map((p) => `${p.id} (${p.name})`).join(", ")}.`,
           "",

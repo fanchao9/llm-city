@@ -14,7 +14,7 @@ import { retrieve } from "../world/retrieval";
 import type { Agent } from "../world/agents";
 import type { World } from "../world/world";
 import { buildPrompt } from "./prompt";
-import type { Heard } from "./prompt";
+import type { Heard, Line } from "./prompt";
 import { remember } from "./remember";
 
 export const MAX_SAY_LENGTH = 200;
@@ -135,6 +135,7 @@ export class Brain {
   // Thinking agents nearby answer in turn, until someone stays quiet or `maxLines` lines have been spoken.
   private async converse(opener: Agent, firstLine: string): Promise<void> {
     const lastSpoke = new Map<Agent, number>([[opener, 0]]);
+    const earlier: Line[] = []; // every line before the latest one
     let speaker = opener;
     let line = firstLine;
     for (let lines = 1; lines < this.maxLines; lines++) {
@@ -144,8 +145,9 @@ export class Brain {
         .sort((a, b) => (lastSpoke.get(a) ?? -1) - (lastSpoke.get(b) ?? -1))[0];
       if (!listener) return;
 
-      const reply = await this.reply(listener, { speaker: speaker.spec.name, line });
+      const reply = await this.reply(listener, { speaker: speaker.spec.name, line, earlier: [...earlier] });
       if (reply?.action !== "speak") return;
+      earlier.push({ speaker: speaker.spec.name, line });
       lastSpoke.set(listener, lines);
       speaker = listener;
       line = reply.say;
@@ -174,8 +176,8 @@ export class Brain {
 
     // Find the memories that match the current situation.
     const recalled = (await this.recall(store, buildPrompt(this.world, agentId, [], heard).situation))
-      // The line being replied to is already in the prompt, don't list it twice.
-      .filter((text) => !heard || !text.includes(`said to you: "${heard.line}"`));
+      // The conversation is already in the prompt, don't list its lines again as memories.
+      .filter((text) => !heard || ![heard, ...(heard.earlier ?? [])].some((l) => text.includes(`: "${l.line}"`)));
     if (this.disposed) return null;
 
     const prompt = buildPrompt(this.world, agentId, recalled, heard);

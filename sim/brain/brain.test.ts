@@ -140,6 +140,25 @@ describe("prompt", () => {
       assert.doesNotMatch(prompt.user, /move_to|Places you can go|routine put you here/);
     });
 
+    it("lists the earlier lines, with the listener's own shown as You", () => {
+      const world = new World({ thinkingIds: ["maren", "dorrik"] });
+      const prompt = buildPrompt(world, "dorrik", [], {
+        speaker: "Maren",
+        line: "Two for you?",
+        earlier: [
+          { speaker: "Maren", line: "Fresh bread!" },
+          { speaker: "Dorrik", line: "How much?" },
+        ],
+      });
+      assert.match(prompt.user, /Earlier in this conversation:\n- Maren: "Fresh bread!"\n- You: "How much\?"/);
+      assert.match(prompt.user, /Maren just said to you: "Two for you\?"/);
+      assert.doesNotMatch(prompt.situation, /Earlier in this conversation/);
+    });
+
+    it("has no earlier-lines block for the first reply", () => {
+      assert.doesNotMatch(talking().user, /Earlier in this conversation/);
+    });
+
     it("leaves the normal prompt unchanged when nobody spoke", () => {
       const world = new World({ thinkingIds: ["maren"] });
       assert.match(buildPrompt(world, "maren").user, /Places you can go/);
@@ -477,6 +496,17 @@ describe("brain", () => {
       );
       assert.equal(brain.memoryOf("maren").size, 4, "her two lines and the two she heard");
       assert.equal(brain.memoryOf("dorrik").size, 4, "his two lines and the two he heard");
+    });
+
+    it("later replies see the conversation so far", async () => {
+      const { world, brain, records } = setup(scripted(hello, speak("Two loaves, please")), both, null, 4);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+
+      assert.doesNotMatch(records[1].user, /Earlier in this conversation/);
+      assert.match(records[2].user, /Earlier in this conversation:\n- You: "Fresh bread!"/);
+      assert.match(records[3].user, /- Maren: "Fresh bread!"\n- You: "Two loaves, please"/);
+      assert.deepEqual(records[2].recalled, [], "the conversation is not repeated as memories");
     });
 
     it("ends early when someone stays quiet", async () => {
