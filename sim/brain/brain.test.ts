@@ -61,9 +61,20 @@ function setup(
 ) {
   const world = new World({ thinkingIds });
   const records: CallRecord[] = [];
+  const changes = { count: 0, thinkingAtEach: [] as string[][] };
   const client = new FakeClient(answers);
-  const brain = new Brain(world, client, (r) => records.push(r), () => {}, memoryDir, maxLines);
-  return { world, brain, client, records };
+  const brain = new Brain(
+    world,
+    client,
+    (r) => records.push(r),
+    () => {
+      changes.count++;
+      changes.thinkingAtEach.push(world.agents.filter((a) => a.thinking).map((a) => a.spec.id));
+    },
+    memoryDir,
+    maxLines,
+  );
+  return { world, brain, client, records, changes };
 }
 
 const rating = (n: number) => JSON.stringify({ importance: n });
@@ -535,6 +546,17 @@ describe("brain", () => {
         records.map((r) => r.agentId),
         ["maren", "dorrik", "ilsa", "maren"],
       );
+    });
+
+    it("tells the UI after every line, not just when the conversation is over", async () => {
+      const { world, brain, records, changes } = setup(scripted(hello, speak("Two loaves, please")), both, null, 4);
+      runToDecisionPoint(world, brain);
+      await settle(brain);
+
+      assert.equal(records.length, 4);
+      assert.ok(changes.count >= records.length, `expected an update per line, got ${changes.count}`);
+      // While Dorrik is working out his answer, he is shown as thinking.
+      assert.ok(changes.thinkingAtEach.some((ids) => ids.includes("dorrik")));
     });
 
     it("a limit of 1 means nobody replies", async () => {

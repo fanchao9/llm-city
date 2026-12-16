@@ -156,6 +156,7 @@ export class Brain {
 
   private async reply(listener: Agent, heard: Heard): Promise<AgentDecision | null> {
     listener.thinking = true;
+    if (!this.disposed) this.onChange(); // show them thinking
     try {
       return await this.takeTurn(listener.spec.id, heard);
     } finally {
@@ -220,6 +221,8 @@ export class Brain {
       durationMs: Math.round(performance.now() - started),
       recalled,
     });
+    // Tell the UI now (a speech bubble, or a new place to walk to) instead of waiting for the whole conversation.
+    this.onChange();
 
     // A fallback wasn't a real choice, and staying quiet in a conversation isn't worth a memory.
     const stayedQuiet = heard !== undefined && decision.action === "continue";
