@@ -39,12 +39,14 @@ export async function rateImportance(client: Pick<LlmClient, "chat">, text: stri
 
 // Rate and embed an observation, then add it to the store. Never throws.
 // Pass `importance` to skip the rating call when we already know how much it matters.
+// Pass `source` (an agent id) when the memory is news heard from someone else.
 export async function remember(
   client: LlmClient,
   store: MemoryStore,
   tick: number,
   text: string,
   importance?: number,
+  source?: string | null,
 ): Promise<Memory> {
   importance ??= await rateImportance(client, text);
 
@@ -55,5 +57,5 @@ export async function remember(
     console.warn(`[memory] could not embed "${text.slice(0, 40)}...": ${e instanceof Error ? e.message : String(e)}`);
   }
 
-  return store.add({ tick, text, importance, embedding });
+  return store.add({ tick, text, importance, embedding, source });
 }

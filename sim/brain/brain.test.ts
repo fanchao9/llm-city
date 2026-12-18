@@ -419,10 +419,13 @@ describe("brain", () => {
     runToDecisionPoint(world, brain);
     await settle(brain);
     await brain.flushMemories();
-    assert.match(brain.memoryOf("maren").all()[0].text, /Maren said to Dorrik: "Fresh bread!"/);
+    const spoken = brain.memoryOf("maren").all()[0];
+    assert.match(spoken.text, /Maren said to Dorrik: "Fresh bread!"/);
+    assert.equal(spoken.source, null, "what Maren said herself is first-hand");
     const heard = brain.memoryOf("dorrik").all();
     assert.equal(heard.length, 1);
     assert.match(heard[0].text, /Maren said to you: "Fresh bread!"/);
+    assert.equal(heard[0].source, "maren", "Dorrik's memory is tagged with who it came from");
   });
 
   it("nobody else remembers it: not agents without a mind, not agents elsewhere", async () => {

@@ -19,6 +19,7 @@ function memory(partial: Partial<Memory> & { id: number }): Memory {
     text: `memory ${partial.id}`,
     importance: null,
     embedding: null,
+    source: null,
     ...partial,
   };
 }

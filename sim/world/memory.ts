@@ -15,6 +15,8 @@ export type Memory = {
   text: string;
   importance: number | null;
   embedding: number[] | null;
+  // Who the news came from, by agent id, when it's second-hand. null for things the agent saw or did itself.
+  source: string | null;
 };
 
 // What the caller provides when adding a memory. The rest is derived or filled in later.
@@ -23,9 +25,11 @@ export type NewMemory = {
   text: string;
   importance?: number | null;
   embedding?: number[] | null;
+  source?: string | null;
 };
 
 // One line of the memory file. The id isn't saved, it's handed out again on load.
+// source is optional on load so files written before gossip still parse (older lines have no source).
 const StoredMemory = z.object({
   tick: z.number(),
   day: z.number(),
@@ -33,6 +37,7 @@ const StoredMemory = z.object({
   text: z.string(),
   importance: z.number().nullable(),
   embedding: z.array(z.number()).nullable(),
+  source: z.string().nullable().default(null),
 });
 
 export class MemoryStore {
@@ -67,6 +72,7 @@ export class MemoryStore {
       text: entry.text,
       importance: entry.importance ?? null,
       embedding: entry.embedding ?? null,
+      source: entry.source ?? null,
     };
     this.memories.push(memory);
     this.save(memory);
@@ -111,9 +117,9 @@ export class MemoryStore {
   // A failed write should not stop the sim, the memory just won't survive a restart.
   private save(memory: Memory): void {
     if (!this.file) return;
-    const { tick, day, time, text, importance, embedding } = memory;
+    const { tick, day, time, text, importance, embedding, source } = memory;
     try {
-      appendFileSync(this.file, JSON.stringify({ tick, day, time, text, importance, embedding }) + "\n");
+      appendFileSync(this.file, JSON.stringify({ tick, day, time, text, importance, embedding, source }) + "\n");
     } catch (e) {
       console.warn(`[memory] could not save to ${this.file}: ${e instanceof Error ? e.message : String(e)}`);
     }

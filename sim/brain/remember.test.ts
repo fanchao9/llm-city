@@ -71,6 +71,16 @@ describe("remember", () => {
     assert.equal(client.embedCalls, 1);
   });
 
+  it("records the source when the memory is second-hand", async () => {
+    const store = new MemoryStore();
+    const client = new FakeClient([rating(4)], [[0.1]]);
+
+    const memory = await remember(client, store, 0, "Dorrik said he is in debt", 4, "dorrik");
+
+    assert.equal(memory.source, "dorrik");
+    assert.equal(client.chatCalls, 0, "a given importance skips the rating call");
+  });
+
   it("still stores the memory, with a null embedding, when embedding fails", async () => {
     const store = new MemoryStore();
     const client = new FakeClient([rating(5)], new Error("embed down"));

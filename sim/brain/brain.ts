@@ -237,12 +237,13 @@ export class Brain {
 
   // Rating and embedding take a couple of model calls, so they run after the decision is applied and the
   // clock doesn't wait. Writes for one agent go one after another, so none get lost or overtaken.
-  private rememberInBackground(agentId: string, text: string, importance?: number): void {
+  // `source` is the agent id the news came from, set only for things the agent heard, not did itself.
+  private rememberInBackground(agentId: string, text: string, importance?: number, source?: string | null): void {
     const store = this.memoryOf(agentId);
     const tick = this.world.tick;
     const previous = this.pendingMemory.get(agentId) ?? Promise.resolve();
     const task: Promise<unknown> = previous
-      .then(() => remember(this.client, store, tick, text, importance))
+      .then(() => remember(this.client, store, tick, text, importance, source))
       .catch((e) => console.warn(`[brain] could not remember: ${e instanceof Error ? e.message : String(e)}`))
       .finally(() => {
         if (this.pendingMemory.get(agentId) === task) this.pendingMemory.delete(agentId);
@@ -259,7 +260,7 @@ export class Brain {
   private tellListeners(speaker: Agent, say: string, time: string): void {
     for (const other of this.nearbyAgents(speaker)) {
       if (!this.world.thinkingIds.has(other.spec.id)) continue;
-      this.rememberInBackground(other.spec.id, `At ${time}, ${speaker.spec.name} said to you: "${say}"`);
+      this.rememberInBackground(other.spec.id, `At ${time}, ${speaker.spec.name} said to you: "${say}"`, undefined, speaker.spec.id);
     }
   }
 

@@ -62,6 +62,12 @@ describe("MemoryStore", () => {
     assert.deepEqual(memory.embedding, [0.1, 0.2]);
   });
 
+  it("marks a memory first-hand by default and keeps a source when given", () => {
+    const store = new MemoryStore();
+    assert.equal(store.add({ tick: 0, text: "I did this" }).source, null);
+    assert.equal(store.add({ tick: 1, text: "Dorrik told me", source: "dorrik" }).source, "dorrik");
+  });
+
   describe("saving to a file", () => {
     function withTempFile(run: (file: string) => void) {
       const dir = mkdtempSync(join(tmpdir(), "llm-city-"));
@@ -107,6 +113,24 @@ describe("MemoryStore", () => {
           ["yesterday", "today"],
         );
         assert.ok(third.timelineTick(0) > today.tick);
+      });
+    });
+
+    it("round-trips the source, and treats older lines with no source as first-hand", () => {
+      withTempFile((file) => {
+        const first = new MemoryStore(file);
+        first.add({ tick: 10, text: "heard from Dorrik", source: "dorrik" });
+        // A line written before gossip existed: no source field at all.
+        appendFileSync(file, JSON.stringify({ tick: 20, day: 1, time: "05:20", text: "old line", importance: null, embedding: null }) + "\n");
+
+        const second = new MemoryStore(file);
+        assert.deepEqual(
+          second.all().map((m) => [m.text, m.source]),
+          [
+            ["heard from Dorrik", "dorrik"],
+            ["old line", null],
+          ],
+        );
       });
     });
 
