@@ -104,16 +104,26 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number,
   return lines;
 }
 
-function drawBubble(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, canvasWidth: number) {
-  ctx.font = "11px sans-serif";
-  ctx.textAlign = "left";
-  const lines = wrapText(ctx, text, 150, 4);
-  const lineHeight = 14;
-  const padding = 6;
-  const width = Math.max(...lines.map((l) => ctx.measureText(l).width)) + padding * 2;
-  const height = lines.length * lineHeight + padding * 2;
+const BUBBLE_LINE_HEIGHT = 14;
+const BUBBLE_PADDING = 6;
+const BUBBLE_GAP = 4; // space between stacked bubbles
+
+// Draw one bubble with its text already wrapped. The tail (pointer to the speaker) is
+// only drawn on the lowest bubble in a stack. `name`, when given, is shown in bold above the text.
+function drawBubble(
+  ctx: CanvasRenderingContext2D,
+  lines: string[],
+  name: string | null,
+  x: number,
+  bottom: number,
+  canvasWidth: number,
+  withTail: boolean,
+) {
+  const allLines = name ? [name, ...lines] : lines;
+  const width = Math.max(...allLines.map((l) => ctx.measureText(l).width)) + BUBBLE_PADDING * 2;
+  const height = allLines.length * BUBBLE_LINE_HEIGHT + BUBBLE_PADDING * 2;
   const left = Math.min(Math.max(x - width / 2, 2), canvasWidth - width - 2);
-  const top = Math.max(y - 14 - height, 2);
+  const top = bottom - height;
 
   ctx.fillStyle = "#fff";
   ctx.strokeStyle = "rgba(0,0,0,0.5)";
@@ -122,15 +132,29 @@ function drawBubble(ctx: CanvasRenderingContext2D, text: string, x: number, y: n
   ctx.roundRect(left, top, width, height, 6);
   ctx.fill();
   ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(x - 4, top + height);
-  ctx.lineTo(x, top + height + 6);
-  ctx.lineTo(x + 4, top + height);
-  ctx.fillStyle = "#fff";
-  ctx.fill();
+  if (withTail) {
+    ctx.beginPath();
+    ctx.moveTo(x - 4, bottom);
+    ctx.lineTo(x, bottom + 6);
+    ctx.lineTo(x + 4, bottom);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+  }
 
+  let row = top + BUBBLE_PADDING + 10;
+  if (name) {
+    ctx.font = "bold 11px sans-serif";
+    ctx.fillStyle = "#52525b";
+    ctx.fillText(name, left + BUBBLE_PADDING, row);
+    row += BUBBLE_LINE_HEIGHT;
+  }
+  ctx.font = "11px sans-serif";
   ctx.fillStyle = "#18181b";
-  for (const [i, line] of lines.entries()) ctx.fillText(line, left + padding, top + padding + 10 + i * lineHeight);
+  for (const line of lines) {
+    ctx.fillText(line, left + BUBBLE_PADDING, row);
+    row += BUBBLE_LINE_HEIGHT;
+  }
+  return height;
 }
 
 export default function TownView() {
@@ -189,7 +213,9 @@ export default function TownView() {
       }
 
       const agents: AgentState[] = latestState.current?.agents ?? [];
-      const bubbles: { text: string; x: number; y: number }[] = [];
+      // One entry per speaking/thinking agent. Grouped by tile below so bubbles on the
+      // same tile stack instead of overlapping.
+      const bubbles: { tile: string; name: string | null; text: string; x: number; y: number }[] = [];
       const tileCount = new Map<string, number>();
       const ease = 1 - Math.exp(-dt * 10);
       for (const agent of agents) {
@@ -213,10 +239,30 @@ export default function TownView() {
         ctx.stroke();
         drawLabel(ctx, agent.name, pos.x * TILE, pos.y * TILE + 19, 10);
 
-        if (agent.thinking) bubbles.push({ text: "…", x: pos.x * TILE, y: pos.y * TILE - 7 });
-        else if (agent.say) bubbles.push({ text: agent.say, x: pos.x * TILE, y: pos.y * TILE - 7 });
+        const tileKeyForBubble = `${agent.x},${agent.y}`;
+        if (agent.thinking)
+          bubbles.push({ tile: tileKeyForBubble, name: null, text: "…", x: agent.x * TILE + TILE / 2, y: agent.y * TILE });
+        else if (agent.say)
+          bubbles.push({ tile: tileKeyForBubble, name: agent.name, text: agent.say, x: agent.x * TILE + TILE / 2, y: agent.y * TILE });
       }
-      for (const bubble of bubbles) drawBubble(ctx, bubble.text, bubble.x, bubble.y, init.width * TILE);
+
+      // Group bubbles by tile and stack same-tile ones upward. Only the lowest gets a tail.
+      const byTile = new Map<string, typeof bubbles>();
+      for (const bubble of bubbles) {
+        const group = byTile.get(bubble.tile) ?? [];
+        group.push(bubble);
+        byTile.set(bubble.tile, group);
+      }
+      ctx.textAlign = "left";
+      ctx.font = "11px sans-serif";
+      for (const group of byTile.values()) {
+        let bottom = group[0].y - 14; // first bubble sits just above the tile
+        for (const [i, bubble] of group.entries()) {
+          const lines = wrapText(ctx, bubble.text, 150, 4);
+          const height = drawBubble(ctx, lines, bubble.name, bubble.x, bottom, init.width * TILE, i === 0);
+          bottom -= height + BUBBLE_GAP;
+        }
+      }
       frame = requestAnimationFrame(render);
     };
     frame = requestAnimationFrame(render);
